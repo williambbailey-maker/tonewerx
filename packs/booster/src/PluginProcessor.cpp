@@ -120,6 +120,12 @@ void BoosterProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::Midi
     juce::FloatVectorOperations::copy(right.get(), buffer.getReadPointer(0), frames);
     booster_.process(buffer.getWritePointer(0), right.get(), frames);
   }
+
+  float peak = 0.0f;
+  for (int c = 0; c < buffer.getNumChannels(); ++c) peak = juce::jmax(peak, buffer.getMagnitude(c, 0, frames));
+  float held = level_.load(std::memory_order_relaxed);
+  while (peak > held && !level_.compare_exchange_weak(held, peak, std::memory_order_relaxed)) {
+  }
 }
 
 void BoosterProcessor::loadPreset(int index) {
@@ -168,6 +174,6 @@ void BoosterProcessor::setStateInformation(const void* data, int sizeInBytes) {
   if (match >= 0) program_ = match;
 }
 
-juce::AudioProcessorEditor* BoosterProcessor::createEditor() { return new BoosterEditor(*this); }
+juce::AudioProcessorEditor* BoosterProcessor::createEditor() { return createBoosterEditor(*this); }
 
 juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter() { return new BoosterProcessor(); }
