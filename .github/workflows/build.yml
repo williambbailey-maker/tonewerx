@@ -1,0 +1,153 @@
+# Builds every Tonewerx pack (AU + VST3, Apple Silicon and Intel), one installer per pack.
+#
+# packs.json lists the packs. Each pack gets its own job: DSP tests, build, sign, Apple's
+# auval on every Audio Unit, then a .pkg. On main each pack is published to its own release
+# (<pack id>-v<version>); on a pull request the installers are kept as run artifacts only.
+name: Build packs
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ['**.md', 'docs/**']
+  pull_request:
+    paths-ignore: ['**.md', 'docs/**']
+  workflow_dispatch:
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      packs: ${{ steps.read.outputs.packs }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: read
+        run: echo "packs=$(jq -c '[.packs[].id]' packs.json)" >> "$GITHUB_OUTPUT"
+
+  pack:
+    needs: plan
+    runs-on: macos-latest
+    permissions:
+      contents: write
+    strategy:
+      fail-fast: false
+      matrix:
+        pack: ${{ fromJson(needs.plan.outputs.packs) }}
+    env:
+      PACK: ${{ matrix.pack }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Read the pack
+        id: info
+        run: |
+          q() { jq -r --arg id "$PACK" ".packs[] | select(.id == \$id) | $1" packs.json; }
+          MAKER=$(jq -r .maker packs.json)
+          NAME=$(q .name)
+          VERSION=$(q .version)
+          {
+            echo "maker=$MAKER"
+            echo "maker_code=$(jq -r .makerCode packs.json)"
+            echo "name=$NAME"
+            echo "version=$VERSION"
+            echo "tests=$(q .tests)"
+            echo "about=$(q .about)"
+            echo "file=$MAKER-$(echo "$NAME" | tr ' ' '-')-$VERSION.pkg"
+          } >> "$GITHUB_OUTPUT"
+          # target|product|code, one plugin per line
+          q '.plugins[] | "\(.target)|\(.product)|\(.code)"' > plugins.txt
+          cat plugins.txt
+
+      - name: Configure
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+
+      - name: DSP tests
+        run: |
+          cmake --build build --target "${{ steps.info.outputs.tests }}" -j 4
+          "$(find build -name "${{ steps.info.outputs.tests }}" -type f | head -n 1)"
+
+      - name: Build AU and VST3
+        run: |
+          TARGETS=""
+          while IFS='|' read -r target product code; do
+            TARGETS="$TARGETS ${target}_AU ${target}_VST3"
+          done < plugins.txt
+          cmake --build build --target $TARGETS -j 4
+
+      - name: Check and sign
+        run: |
+          while IFS='|' read -r target product code; do
+            AU=$(find build -type d -name "$product.component" -path "*Release*" | head -n 1)
+            VST3=$(find build -type d -name "$product.vst3" -path "*Release*" | head -n 1)
+            echo "== $product"
+            [ -n "$AU" ] && [ -n "$VST3" ]
+            lipo -archs "$AU/Contents/MacOS/$product"
+            lipo -archs "$VST3/Contents/MacOS/$product"
+            lipo -archs "$AU/Contents/MacOS/$product" | grep -q x86_64
+            lipo -archs "$AU/Contents/MacOS/$product" | grep -q arm64
+            codesign --force --deep --sign - "$AU"
+            codesign --force --deep --sign - "$VST3"
+            codesign --verify --deep --strict "$AU"
+            codesign --verify --deep --strict "$VST3"
+          done < plugins.txt
+
+      - name: Validate the Audio Units (Apple's auval)
+        run: |
+          mkdir -p ~/Library/Audio/Plug-Ins/Components
+          while IFS='|' read -r target product code; do
+            cp -R "$(find build -type d -name "$product.component" -path "*Release*" | head -n 1)" ~/Library/Audio/Plug-Ins/Components/
+          done < plugins.txt
+          killall -9 AudioComponentRegistrar 2>/dev/null || true
+          while IFS='|' read -r target product code; do
+            echo "== $product"
+            auval -v aufx "$code" "${{ steps.info.outputs.maker_code }}" > "auval-$target.log" 2>&1 || { cat "auval-$target.log"; exit 1; }
+            tail -n 4 "auval-$target.log"
+          done < plugins.txt
+
+      - name: Build the installer
+        run: |
+          # System plugin folders, so nothing is quarantined after install.
+          ROOT=pkgroot/Library/Audio/Plug-Ins
+          mkdir -p "$ROOT/Components" "$ROOT/VST3"
+          while IFS='|' read -r target product code; do
+            cp -R "$(find build -type d -name "$product.component" -path "*Release*" | head -n 1)" "$ROOT/Components/"
+            cp -R "$(find build -type d -name "$product.vst3" -path "*Release*" | head -n 1)" "$ROOT/VST3/"
+          done < plugins.txt
+          pkgbuild --root pkgroot --identifier "co.dunwell.tonewerx.pack.$PACK" --version "${{ steps.info.outputs.version }}" --install-location / "${{ steps.info.outputs.file }}"
+          ls -lh *.pkg
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.pack }}
+          path: ${{ steps.info.outputs.file }}
+
+      - name: Publish
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ matrix.pack }}-v${{ steps.info.outputs.version }}
+          FILE: ${{ steps.info.outputs.file }}
+          TITLE: ${{ steps.info.outputs.maker }} ${{ steps.info.outputs.name }} v${{ steps.info.outputs.version }}
+          ABOUT: ${{ steps.info.outputs.about }}
+          MAKER: ${{ steps.info.outputs.maker }}
+        run: |
+          {
+            echo "$ABOUT"
+            echo
+            echo "**Install**"
+            echo "1. Download the .pkg below and open it."
+            echo "2. macOS will say it cannot verify the installer. Open System Settings, go to Privacy & Security, scroll down, and click \"Open Anyway\". You only do this once per installer."
+            echo "3. Follow the installer. It asks for your Mac password because plugins live in a system folder."
+            echo "4. Restart your music software. The plugins are listed under \"$MAKER\"."
+            echo
+            echo "**Pro Tools**"
+            echo "Pro Tools cannot load them directly. Put a wrapper plugin (DDMF Metaplugin or Blue Cat PatchWork) on the track and pick the plugin inside it."
+          } > notes.md
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$FILE" --clobber
+          else
+            gh release create "$TAG" "$FILE" --title "$TITLE" --notes-file notes.md --target "$GITHUB_SHA"
+          fi
