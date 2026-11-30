@@ -39,6 +39,8 @@ class BoosterProcessor final : public juce::AudioProcessor {
   void loadPreset(int index);
   /** The preset whose values the controls currently hold, or -1 once they have been moved. */
   int matchingPreset() const;
+  /** The loudest output sample since the window last asked (linear), for the pedal's meter. */
+  float takeLevel() { return level_.exchange(0.0f); }
 
  private:
   static juce::AudioProcessorValueTreeState::ParameterLayout layout();
@@ -48,6 +50,7 @@ class BoosterProcessor final : public juce::AudioProcessor {
   looplab::BoostParams applied_{};
   bool first_ = true;
   int program_ = 0;
+  std::atomic<float> level_{0.0f};
 
   std::atomic<float>* input_ = nullptr;
   std::atomic<float>* comp_ = nullptr;

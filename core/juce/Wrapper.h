@@ -4,6 +4,7 @@
 
 #include <juce_audio_utils/juce_audio_utils.h>
 
+#include "Faceplate.h"
 #include "Shell.h"
 
 namespace ppj {
@@ -184,7 +185,17 @@ class Processor : public juce::AudioProcessor {
       float* io[2] = {buffer.getWritePointer(0), nullptr};
       shell_.process(io, 1, scChannels ? sc : nullptr, scChannels, frames, host);
     }
+
+    // the loudest output sample since the window last looked, for faces that show level
+    float peak = 0.0f;
+    for (int c = 0; c < juce::jmin(outChannels, buffer.getNumChannels()); ++c) peak = juce::jmax(peak, buffer.getMagnitude(c, 0, frames));
+    float held = level_.load(std::memory_order_relaxed);
+    while (peak > held && !level_.compare_exchange_weak(held, peak, std::memory_order_relaxed)) {
+    }
   }
+
+  /** Output peak (linear) since the last call. Only the window calls this. */
+  float takeLevel() { return level_.exchange(0.0f); }
 
   int getNumPrograms() override { return info().numPresets; }
   int getCurrentProgram() override { return program_; }
@@ -214,6 +225,31 @@ class Processor : public juce::AudioProcessor {
   std::atomic<float>* outTrim_ = nullptr;
   juce::AudioBuffer<float> sidechain_;
   int program_ = 0;
+  std::atomic<float> level_{0.0f};
+};
+
+/** A plugin whose window is a drawn faceplate (Faceplate.h) instead of the generic table layout. */
+template <class Dsp, class FaceClass>
+class FacedProcessor : public Processor<Dsp> {
+ public:
+  juce::AudioProcessorEditor* createEditor() override {
+    const auto& inf = Processor<Dsp>::info();
+    FaceHost h;
+    h.processor = this;
+    h.state = &this->state;
+    h.productName = inf.name;
+    for (int i = 0; i < inf.numPresets; ++i) h.presetNames.add(inf.presets[i].name);
+    h.currentPreset = [this] { return this->matchingPreset(); };
+    h.loadPreset = [this](int i) { this->setCurrentProgram(i); };
+    h.copySettings = [this] { return this->settingsString(); };
+    h.pasteSettings = [this](const juce::String& s) { this->loadSettingsString(s); };
+    if (inf.meterLabel != nullptr) {
+      const float top = static_cast<float>(inf.meterMax);
+      h.meter = [this, top] { return this->meter() / top; };
+    }
+    h.level = [this] { return this->takeLevel(); };
+    return new FaceEditor(h, [](FaceHost& fh) { return std::make_unique<FaceClass>(fh); });
+  }
 };
 
 // ---- the window -------------------------------------------------------------------------
@@ -558,3 +594,7 @@ juce::AudioProcessorEditor* Processor<Dsp>::createEditor() {
 
 #define PP_DEFINE_PLUGIN(DspClass) \
   juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter() { return new ppj::Processor<DspClass>(); }
+
+// A plugin with its own drawn window: PP_DEFINE_PLUGIN_FACE(pp::Seesaw, EqFace)
+#define PP_DEFINE_PLUGIN_FACE(DspClass, FaceClass) \
+  juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter() { return new ppj::FacedProcessor<DspClass, FaceClass>(); }

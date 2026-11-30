@@ -33,10 +33,13 @@ CMakeLists.txt        fetches JUCE once, defines tw_plugin(), adds each pack
 core/
   dsp/Core.h          parameter tables, settings strings, filters, small utilities (plain C++17)
   dsp/Shell.h         on/off crossfade, hidden trims, click-free routing switches, mono handling
-  juce/Wrapper.h      table-driven JUCE processor + window; a plugin is PP_DEFINE_PLUGIN(pp::Name)
+  juce/Wrapper.h      table-driven JUCE processor + generic window; a plugin is PP_DEFINE_PLUGIN(pp::Name),
+                      or PP_DEFINE_PLUGIN_FACE(pp::Name, SomeFace) for a drawn hardware-style window
+  juce/Faceplate.h    the drawn windows: knob/meter/lamp/wood painters, top bar, "More" drawer, scaling
 packs/<pack-id>/
   CMakeLists.txt      DSP test executable, then one tw_plugin() line per plugin
   dsp/<Plugin>.h      one chain per plugin: parameter table, presets, prepare/reset/setParams/process
+  faces/<Name>Face.h  the plugin's drawn window (binds controls to parameter keys)
   plugins/<name>/Plugin.cpp
   tests/unit.cpp      plain C++ executable, non-zero on failure
 docs/
@@ -76,8 +79,19 @@ released under the tag `<pack-id>-v<version>`.
 3. Add `plugins/<name>/Plugin.cpp` (three lines) and one `tw_plugin(...)` line in the pack's
    `CMakeLists.txt`.
 4. Add the plugin to `packs.json` and to the table above with a new unique code.
-5. Add it to the pack's `tests/unit.cpp` (`common<pp::Name>(...)` plus checks of its own laws).
-6. Bump the pack's `version` in `packs.json`.
+5. Optionally give it a face in `faces/` and use `PP_DEFINE_PLUGIN_FACE`.
+6. Add it to the pack's `tests/unit.cpp` (`common<pp::Name>(...)` plus checks of its own laws).
+7. Bump the pack's `version` in `packs.json`.
+
+## Windows (faces)
+
+Every built plugin has a drawn window modelled on a reference design William supplied and says
+he has licensed (Dribbble shots, see project memory): Booster = cream stompbox, Tilt EQ = teal/orange
+module, Color Limiter = sage plate in walnut, Tube Tape = green panel in teak, Dual Delay = cream
+rack. Previews are in `docs/ui/`. A face draws everything in code at a fixed design size; the
+window scales it. Controls bind by parameter key (`knob(...)`, `button(...)` in `Face`), and any
+parameter the face does not bind appears automatically in the "More" drawer. Our own names only
+on the panels: no designer or brand marks.
 
 ## Adding a pack
 
@@ -131,6 +145,7 @@ Not covered by any of this: loading in a real host and listening. Say so when re
 
 ## Not built yet
 
+- Faces: no HQ/A-B controls, meters only where the DSP or the output level gives a reading.
 - HQ mode (oversampling), A/B and undo, per-control preset locks, typed note entry, tap
   tempo, meters inside sliders.
 - Dual Delay: `abts` is stored but does not link the two time knobs; the tempo-multiplier
