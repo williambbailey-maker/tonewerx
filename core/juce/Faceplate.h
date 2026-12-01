@@ -1,5 +1,5 @@
 // Tonewerx: the hardware-style windows. A plugin with a faceplate gets:
-//   - a dark top bar (presets, copy / paste, "More" for the drawer),
+//   - a dark top bar (presets, copy / paste, "More" for the drawer, BYPASS),
 //   - its own face, drawn in code at a fixed design size and scaled with the window,
 //   - a drawer that slides up over the face and holds every parameter the face does not show.
 // Faces bind controls to parameters by ID only, so the same kit serves the table-driven shell
@@ -801,6 +801,8 @@ struct FaceHost {
   std::function<void(const juce::String&)> pasteSettings;  // optional
   std::function<float()> meter;            // the plugin's own meter, normalised 0..1, optional
   std::function<float()> level;            // output peak, linear, optional
+  juce::String bypassId;                   // the parameter the bar's BYPASS button drives
+  bool bypassIsOn = false;                 // true when that parameter is an "On" switch (bypassed = off)
 };
 
 /** Colours the bar and drawer take from the face. */
@@ -1081,8 +1083,30 @@ class FaceEditor : public juce::AudioProcessorEditor, private juce::Timer {
       bar_.addAndMakeVisible(paste_);
     }
 
+    if (host_.bypassId.isNotEmpty())
+      if (auto* p = host_.state->getParameter(host_.bypassId)) {
+        // One BYPASS key in the same place on every plugin; it drives the same switch as any
+        // power key drawn on the panel, so the two always agree.
+        bypass_.setButtonText("BYPASS");
+        bypass_.setTooltip("Bypass: pass the audio through untouched");
+        bypass_.setClickingTogglesState(false);
+        bypassAttach_ = std::make_unique<juce::ParameterAttachment>(*p, [this](float v) {
+          const bool bypassed = host_.bypassIsOn ? v < 0.5f : v > 0.5f;
+          bypass_.setToggleState(bypassed, juce::dontSendNotification);
+          face_->setAlpha(bypassed ? 0.55f : 1.0f);
+        });
+        bypass_.onClick = [this] {
+          const bool bypassNow = !bypass_.getToggleState();
+          bypassAttach_->setValueAsCompleteGesture(host_.bypassIsOn == bypassNow ? 0.0f : 1.0f);
+        };
+        bypassAttach_->sendInitialUpdate();
+        bar_.addAndMakeVisible(bypass_);
+      }
+
     // ---- drawer
-    drawer_ = std::make_unique<Drawer>(host_, face_->used(), colours);
+    auto skip = face_->used();
+    if (host_.bypassId.isNotEmpty()) skip.insert(host_.bypassId);
+    drawer_ = std::make_unique<Drawer>(host_, skip, colours);
     if (!drawer_->isEmpty()) {
       more_.setButtonText("MORE");
       more_.setClickingTogglesState(true);
@@ -1118,6 +1142,7 @@ class FaceEditor : public juce::AudioProcessorEditor, private juce::Timer {
 
   ~FaceEditor() override {
     stopTimer();
+    bypassAttach_.reset();
     setLookAndFeel(nullptr);
   }
 
@@ -1131,13 +1156,14 @@ class FaceEditor : public juce::AudioProcessorEditor, private juce::Timer {
  private:
   struct Bar : juce::Component {
     juce::String name;
+    int nameWidth = 170;  // what the bar's controls leave free on the left
     void paint(juce::Graphics& g) override {
       auto r = getLocalBounds().toFloat();
       g.setGradientFill(juce::ColourGradient(juce::Colour(0xff222222), 0, 0, juce::Colour(0xff111111), 0, r.getBottom(), false));
       g.fillRect(r);
       g.setColour(juce::Colour(0xff050505));
       g.fillRect(r.removeFromBottom(1.0f));
-      auto left = getLocalBounds().toFloat().reduced(12, 6).removeFromLeft(170);
+      auto left = getLocalBounds().toFloat().reduced(12, 6).removeFromLeft(static_cast<float>(nameWidth - 6));
       fp::text(g, "TONEWERX", left.removeFromTop(11), 9.0f, juce::Colour(0xff8a867e), true, juce::Justification::centredLeft, 0.25f);
       g.setColour(juce::Colour(0xffe8e4dc));
       g.setFont(fp::font(12.5f, true, 0.05f));
@@ -1159,7 +1185,12 @@ class FaceEditor : public juce::AudioProcessorEditor, private juce::Timer {
 
   void layoutBar() {
     auto r = juce::Rectangle<int>(0, 0, design_.x, kBar).reduced(10, 7);
-    r.removeFromLeft(juce::jmin(170, design_.x / 4));
+    bar_.nameWidth = juce::jmin(170, design_.x / 4);
+    r.removeFromLeft(bar_.nameWidth);
+    if (bypassAttach_ != nullptr) {
+      bypass_.setBounds(r.removeFromRight(68));
+      r.removeFromRight(8);
+    }
     if (!drawer_->isEmpty()) {
       more_.setBounds(r.removeFromRight(58));
       r.removeFromRight(8);
@@ -1222,7 +1253,8 @@ class FaceEditor : public juce::AudioProcessorEditor, private juce::Timer {
   Bar bar_;
   std::unique_ptr<Face> face_;
   juce::ComboBox presets_;
-  juce::TextButton prev_, next_, copy_, paste_, more_;
+  juce::TextButton prev_, next_, copy_, paste_, more_, bypass_;
+  std::unique_ptr<juce::ParameterAttachment> bypassAttach_;
   std::unique_ptr<Drawer> drawer_;
   DrawerFrame drawerFrame_;
   juce::Viewport drawerView_;

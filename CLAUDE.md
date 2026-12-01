@@ -44,6 +44,7 @@ packs/<pack-id>/
   tests/unit.cpp      plain C++ executable, non-zero on failure
 docs/
 .github/workflows/build.yml   one job per pack
+installer/scripts/preinstall  runs before every install: removes old "Pressing Plant" builds of our plugins
 ```
 
 `packs/booster` predates the shared shell: it has its own `src/PluginProcessor.*` and
@@ -90,7 +91,9 @@ he has licensed (Dribbble shots, see project memory): Booster = cream stompbox, 
 module, Color Limiter = sage plate in walnut, Tube Tape = green panel in teak, Dual Delay = cream
 rack. Previews are in `docs/ui/`. A face draws everything in code at a fixed design size; the
 window scales it. Controls bind by parameter key (`knob(...)`, `button(...)` in `Face`), and any
-parameter the face does not bind appears automatically in the "More" drawer. Our own names only
+parameter the face does not bind appears automatically in the "More" drawer. The top bar has a
+BYPASS key on every plugin (`FaceHost::bypassId`): Volume 1 drives its `on` parameter, Booster
+its own `bypass` parameter, which is also the host's bypass. Our own names only
 on the panels: no designer or brand marks.
 
 ## Adding a pack
