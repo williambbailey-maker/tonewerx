@@ -15,7 +15,7 @@
     {
       "id": "volume-1",
       "name": "Volume 1",
-      "version": "0.3.0",
+      "version": "0.4.0",
       "tests": "volume1_dsp_tests",
       "about": "Tilt EQ, Color Limiter, Tube Tape, Dual Delay and Drum Gate.",
       "plugins": [
