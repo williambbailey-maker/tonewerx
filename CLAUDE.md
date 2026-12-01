@@ -44,6 +44,7 @@ packs/<pack-id>/
   tests/unit.cpp      plain C++ executable, non-zero on failure
 docs/
 .github/workflows/build.yml   one job per pack
+installer/scripts/preinstall  runs before every install: removes old "Pressing Plant" builds of our plugins
 ```
 
 `packs/booster` predates the shared shell: it has its own `src/PluginProcessor.*` and

@@ -116,7 +116,7 @@ jobs:
             cp -R "$(find build -type d -name "$product.component" -path "*Release*" | head -n 1)" "$ROOT/Components/"
             cp -R "$(find build -type d -name "$product.vst3" -path "*Release*" | head -n 1)" "$ROOT/VST3/"
           done < plugins.txt
-          pkgbuild --root pkgroot --identifier "co.dunwell.tonewerx.pack.$PACK" --version "${{ steps.info.outputs.version }}" --install-location / "${{ steps.info.outputs.file }}"
+          pkgbuild --root pkgroot --scripts installer/scripts --identifier "co.dunwell.tonewerx.pack.$PACK" --version "${{ steps.info.outputs.version }}" --install-location / "${{ steps.info.outputs.file }}"
           ls -lh *.pkg
 
       - uses: actions/upload-artifact@v4

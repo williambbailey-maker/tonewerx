@@ -1,0 +1,35 @@
+#!/bin/sh
+# Runs before every Tonewerx installer (as root). Removes copies of our own plugins that were
+# built under the working maker name "Pressing Plant" before everything moved to Tonewerx, so
+# hosts list each plugin once, under Tonewerx. Only bundles that carry that maker name are
+# removed; nothing else in the plugin folders is changed.
+OLD_MAKER="Pressing Plant"
+
+clean() {
+  dir="$1"
+  [ -d "$dir" ] || return 0
+  for bundle in "$dir"/*.component "$dir"/*.vst3; do
+    [ -d "$bundle/Contents" ] || continue
+    if LC_ALL=C grep -rqsaF "$OLD_MAKER" "$bundle/Contents/Info.plist" "$bundle/Contents/Resources" "$bundle/Contents/MacOS"; then
+      echo "Tonewerx: removing older copy $bundle"
+      rm -rf "$bundle"
+    fi
+  done
+}
+
+clean "/Library/Audio/Plug-Ins/Components"
+clean "/Library/Audio/Plug-Ins/VST3"
+
+# The same folders in the home of whoever is logged in, in case an old build was copied there.
+user=$(stat -f%Su /dev/console 2>/dev/null)
+if [ -n "$user" ] && [ "$user" != "root" ]; then
+  home=$(dscl . -read "/Users/$user" NFSHomeDirectory 2>/dev/null | awk '{print $2}')
+  if [ -n "$home" ]; then
+    clean "$home/Library/Audio/Plug-Ins/Components"
+    clean "$home/Library/Audio/Plug-Ins/VST3"
+  fi
+fi
+
+# Ask macOS to forget the removed Audio Units.
+killall -9 AudioComponentRegistrar >/dev/null 2>&1 || true
+exit 0
