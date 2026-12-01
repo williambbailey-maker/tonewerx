@@ -248,6 +248,8 @@ class FacedProcessor : public Processor<Dsp> {
       h.meter = [this, top] { return this->meter() / top; };
     }
     h.level = [this] { return this->takeLevel(); };
+    h.bypassId = "on";
+    h.bypassIsOn = true;
     return new FaceEditor(h, [](FaceHost& fh) { return std::make_unique<FaceClass>(fh); });
   }
 };

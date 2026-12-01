@@ -44,6 +44,8 @@ juce::AudioProcessorValueTreeState::ParameterLayout BoosterProcessor::layout() {
   l.add(std::make_unique<Float>(juce::ParameterID{"output", 1}, "Output", Range(-24.0f, 24.0f, 0.1f), d.output, db));
   l.add(std::make_unique<Float>(juce::ParameterID{"mix", 1}, "Mix", Range(0.0f, 100.0f, 1.0f), d.mix, pct));
   l.add(std::make_unique<Float>(juce::ParameterID{"ref", 1}, "Ref Level", Range(-36.0f, 0.0f, 1.0f), d.ref, db));
+  // Added in 1.3.0, last so the earlier parameters keep their places.
+  l.add(std::make_unique<juce::AudioParameterBool>(juce::ParameterID{"bypass", 1}, "Bypass", false));
   return l;
 }
 
@@ -63,6 +65,7 @@ BoosterProcessor::BoosterProcessor()
   output_ = state.getRawParameterValue("output");
   mix_ = state.getRawParameterValue("mix");
   ref_ = state.getRawParameterValue("ref");
+  bypass_ = state.getRawParameterValue("bypass");
 }
 
 looplab::BoostParams BoosterProcessor::readParams() const {
@@ -94,7 +97,7 @@ void BoosterProcessor::prepareToPlay(double sampleRate, int) {
   booster_.prepare(sampleRate);
   applied_ = readParams();
   booster_.apply(applied_, true);
-  booster_.setOn(true, true);
+  booster_.setOn(bypass_->load() < 0.5f, true);
   first_ = false;
   // The wet path's lookahead and oversampling, so the host can line the track up.
   setLatencySamples(booster_.latencyFrames());
@@ -111,6 +114,9 @@ void BoosterProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::Midi
     booster_.apply(applied_);
     first_ = false;
   }
+  // Bypass ramps the effect out (the chain's own mix ramp), so it never clicks.
+  const bool on = bypass_->load() < 0.5f;
+  if (on != booster_.on()) booster_.setOn(on);
 
   if (buffer.getNumChannels() >= 2) {
     booster_.process(buffer.getWritePointer(0), buffer.getWritePointer(1), frames);

@@ -11,5 +11,6 @@ juce::AudioProcessorEditor* createBoosterEditor(BoosterProcessor& p) {
   host.currentPreset = [&p] { return p.matchingPreset(); };
   host.loadPreset = [&p](int i) { p.loadPreset(i); };
   host.level = [&p] { return p.takeLevel(); };
+  host.bypassId = "bypass";
   return new ppj::FaceEditor(host, [](ppj::FaceHost& h) { return std::make_unique<PedalFace>(h); });
 }
