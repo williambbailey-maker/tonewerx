@@ -34,7 +34,8 @@ core/
   dsp/Core.h          parameter tables, settings strings, filters, small utilities (plain C++17)
   dsp/Shell.h         on/off crossfade, hidden trims, click-free routing switches, mono handling
   juce/Wrapper.h      table-driven JUCE processor + generic window; a plugin is PP_DEFINE_PLUGIN(pp::Name),
-                      or PP_DEFINE_PLUGIN_FACE(pp::Name, SomeFace) for a drawn hardware-style window
+                      or PP_DEFINE_PLUGIN_FACE(pp::Name, SomeFace) for a drawn hardware-style window.
+                      A DSP with takeParamWrites(values, mask) can set its own parameters (Drum Gate's Learn)
   juce/Faceplate.h    the drawn windows: knob/meter/lamp/wood painters, top bar, "More" drawer, scaling
 packs/<pack-id>/
   CMakeLists.txt      DSP test executable, then one tw_plugin() line per plugin
@@ -63,6 +64,7 @@ unique across all packs. Add to this table when adding a plugin.
 | Volume 1 | Color Limiter | `Iron` | `Iron` | A4 |
 | Volume 1 | Tube Tape | `ValveReel` | `Vlrl` | A6 |
 | Volume 1 | Dual Delay | `Throw` | `Thrw` | C2 |
+| Volume 1 | Drum Gate | `DrumGate` | `Dgat` | n/a (our own design) |
 
 Bundle IDs are `co.dunwell.tonewerx.<name>`. Installers are `Tonewerx-<Pack-Name>-<version>.pkg`,
 released under the tag `<pack-id>-v<version>`.
@@ -88,7 +90,7 @@ released under the tag `<pack-id>-v<version>`.
 Every built plugin has a drawn window modelled on a reference design William supplied and says
 he has licensed (Dribbble shots, see project memory): Booster = cream stompbox, Tilt EQ = teal/orange
 module, Color Limiter = sage plate in walnut, Tube Tape = green panel in teak, Dual Delay = cream
-rack. Previews are in `docs/ui/`. A face draws everything in code at a fixed design size; the
+rack, Drum Gate = silver-grey rack with a meter (LVL-0). Previews are in `docs/ui/`. A face draws everything in code at a fixed design size; the
 window scales it. Controls bind by parameter key (`knob(...)`, `button(...)` in `Face`), and any
 parameter the face does not bind appears automatically in the "More" drawer. Our own names only
 on the panels: no designer or brand marks.

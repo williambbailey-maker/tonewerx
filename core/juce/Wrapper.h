@@ -23,8 +23,15 @@ inline juce::String formatValue(const pp::ParamDef& d, float v) {
   return juce::String(v, decimals) + (unit.isEmpty() ? "" : " " + unit);
 }
 
+/** A DSP that sets some of its own parameters (a Learn button) offers them through
+    bool takeParamWrites(double* values, bool* mask), polled on the message thread. */
+template <class T, class = void>
+struct HasParamWrites : std::false_type {};
+template <class T>
+struct HasParamWrites<T, std::void_t<decltype(std::declval<T&>().takeParamWrites(std::declval<double*>(), std::declval<bool*>()))>> : std::true_type {};
+
 template <class Dsp>
-class Processor : public juce::AudioProcessor {
+class Processor : public juce::AudioProcessor, private juce::Timer {
  public:
   using Apvts = juce::AudioProcessorValueTreeState;
 
@@ -34,7 +41,10 @@ class Processor : public juce::AudioProcessor {
     on_ = state.getRawParameterValue("on");
     inTrim_ = state.getRawParameterValue("ppig");
     outTrim_ = state.getRawParameterValue("ppog");
+    if constexpr (HasParamWrites<Dsp>::value) startTimerHz(20);
   }
+
+  ~Processor() override { stopTimer(); }
 
   static const pp::PluginInfo& info() { return Dsp::info(); }
 
@@ -110,6 +120,8 @@ class Processor : public juce::AudioProcessor {
   }
 
   float meter() const { return shell_.meter(); }
+  /** The running DSP, for windows that read more than the one meter. */
+  Dsp& dsp() { return shell_.dsp(); }
 
   // ---- juce::AudioProcessor
   const juce::String getName() const override { return info().name; }
@@ -212,12 +224,35 @@ class Processor : public juce::AudioProcessor {
   }
   void setStateInformation(const void* data, int size) override {
     if (auto xml = getXmlFromBinary(data, size))
-      if (xml->hasTagName(state.state.getType())) state.replaceState(juce::ValueTree::fromXml(*xml));
+      if (xml->hasTagName(state.state.getType())) {
+        state.replaceState(juce::ValueTree::fromXml(*xml));
+        // performance buttons never come back held down from a saved session
+        const auto& inf = info();
+        for (int i = 0; i < inf.numParams; ++i)
+          if (inf.params[i].flags & pp::kMomentary)
+            if (auto* p = state.getParameter(inf.params[i].key)) p->setValueNotifyingHost(p->convertTo0to1(static_cast<float>(inf.params[i].def)));
+      }
   }
 
   Apvts state;
 
  private:
+  void timerCallback() override {
+    if constexpr (HasParamWrites<Dsp>::value) {
+      double v[pp::Shell<Dsp>::kMaxParams] = {};
+      bool mask[pp::Shell<Dsp>::kMaxParams] = {};
+      if (!shell_.dsp().takeParamWrites(v, mask)) return;
+      const auto& inf = info();
+      for (int i = 0; i < inf.numParams; ++i)
+        if (mask[i])
+          if (auto* p = state.getParameter(inf.params[i].key)) {
+            p->beginChangeGesture();
+            p->setValueNotifyingHost(p->convertTo0to1(static_cast<float>(pp::snapParam(inf.params[i], v[i]))));
+            p->endChangeGesture();
+          }
+    }
+  }
+
   pp::Shell<Dsp> shell_;
   std::vector<std::atomic<float>*> raw_;
   std::atomic<float>* on_ = nullptr;
