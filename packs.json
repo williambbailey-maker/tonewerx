@@ -15,14 +15,15 @@
     {
       "id": "volume-1",
       "name": "Volume 1",
-      "version": "0.3.0",
+      "version": "0.4.0",
       "tests": "volume1_dsp_tests",
-      "about": "Tilt EQ, Color Limiter, Tube Tape and Dual Delay.",
+      "about": "Tilt EQ, Color Limiter, Tube Tape, Dual Delay and Drum Gate.",
       "plugins": [
         { "target": "Seesaw", "product": "Tilt EQ", "code": "Sesw" },
         { "target": "Iron", "product": "Color Limiter", "code": "Iron" },
         { "target": "ValveReel", "product": "Tube Tape", "code": "Vlrl" },
-        { "target": "Throw", "product": "Dual Delay", "code": "Thrw" }
+        { "target": "Throw", "product": "Dual Delay", "code": "Thrw" },
+        { "target": "DrumGate", "product": "Drum Gate", "code": "Dgat" }
       ]
     }
   ]

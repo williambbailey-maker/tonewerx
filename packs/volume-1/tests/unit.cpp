@@ -3,6 +3,7 @@
 #include <memory>
 #include <vector>
 
+#include "../dsp/DrumGate.h"
 #include "../dsp/Iron.h"
 #include "../dsp/Seesaw.h"
 #include "Shell.h"
@@ -177,6 +178,42 @@ static double gainAt(const char* settings, double f, double dbfs = -20.0, double
   return pp::linToDb(2 * std::sqrt(re * re + im * im) / (n / 2) / a);
 }
 
+/** A close snare mic: snare hits every 0.5 s, kick bleed 20 dB down between them, a -60 dB floor. */
+static void drumTrack(std::vector<float>& l, std::vector<float>& r, double sr, double hitAmp = 0.7, double bleedAmp = 0.07) {
+  pp::Rng rng;
+  rng.seed(5);
+  for (size_t i = 0; i < l.size(); ++i) {
+    const double t = i / sr;
+    const double th = std::fmod(t, 0.5), tb = std::fmod(t + 0.25, 0.5);
+    const double hit = hitAmp * std::exp(-th / 0.060) * (0.8 * std::sin(2 * pp::kPi * 200.0 * th) + 0.2 * rng.uni());
+    const double bleed = bleedAmp * std::exp(-tb / 0.080) * std::sin(2 * pp::kPi * 60.0 * tb);
+    l[i] = r[i] = static_cast<float>(hit + bleed + 0.001 * rng.uni());
+  }
+}
+
+/** Runs Learn over the drum track; returns what it would hand the host. */
+static pp::DrumGate::Learned learnOn(const char* settings, int block, double sr = 48000, bool* wrote = nullptr, double* th = nullptr) {
+  auto shell = std::make_unique<pp::Shell<pp::DrumGate>>();
+  double v[96];
+  pp::parseSettings(pp::DrumGate::info(), settings, v);
+  v[pp::DrumGate::LRN] = 1;
+  shell->setParams(v);
+  shell->prepare(sr);
+  const int n = static_cast<int>(sr * 12);
+  std::vector<float> l(n), r(n);
+  drumTrack(l, r, sr);
+  for (int i = 0; i < n; i += block) {
+    float* io[2] = {l.data() + i, r.data() + i};
+    shell->process(io, 2, nullptr, 0, std::min(block, n - i), pp::HostInfo{});
+  }
+  double w[96] = {};
+  bool mask[96] = {};
+  const bool any = shell->dsp().takeParamWrites(w, mask);
+  if (wrote) *wrote = any && mask[pp::DrumGate::LRN] && w[pp::DrumGate::LRN] == 0;
+  if (th) *th = mask[pp::DrumGate::TH] ? w[pp::DrumGate::TH] : 1e9;
+  return shell->dsp().learned();
+}
+
 int main() {
   {
     const char* extra[] = {"tg=12&tlm=1&frl=120&fsl=21&frsl=6&frh=6000&fsh=45&frsh=9", "tg=-9&tlm=3&fll=1&frl=200", "tg=5&tlm=2&flh=1&frh=3000"};
@@ -271,6 +308,103 @@ int main() {
     bool finite = false;
     render<pp::Throw>("fb=120&mix=100&t-mo=2&t-ms=50&aq=0&bq=0", 48000, 256, 480000, &rms, &finite);
     CHECK(finite && rms < 2.0, "Throw runaway feedback is not bounded (rms %.2f)", rms);
+  }
+  {
+    const char* extra[] = {"th=-50&rng=80&att=0.01&hld=1&rel=5&hys=0", "th=-10&rng=0&hpf=150&lpf=2000&lsn=1", "key=1&th=-40&hpf=200&lpf=5000&lrn=1"};
+    common<pp::DrumGate>(extra, 3);
+    // above the threshold the gate is open and clean; below it closes by the range
+    CHECK(std::abs(gainAt<pp::DrumGate>("th=-30", 1000, -20)) < 1e-6, "Drum Gate open gain %.3f dB", gainAt<pp::DrumGate>("th=-30", 1000, -20));
+    CHECK(std::abs(gainAt<pp::DrumGate>("th=-30&rng=40", 1000, -40) + 40.0) < 0.05, "Drum Gate closed gain %.2f dB", gainAt<pp::DrumGate>("th=-30&rng=40", 1000, -40));
+    CHECK(std::abs(gainAt<pp::DrumGate>("th=-30&rng=12", 1000, -40) + 12.0) < 0.05, "Drum Gate range 12 gives %.2f dB", gainAt<pp::DrumGate>("th=-30&rng=12", 1000, -40));
+    // a 40 Hz kick keeps the gate open: the detector bridges the gaps between peaks
+    CHECK(std::abs(gainAt<pp::DrumGate>("th=-30&hld=1&rel=5", 40, -24)) < 0.01, "Drum Gate chatters on 40 Hz (%.2f dB)", gainAt<pp::DrumGate>("th=-30&hld=1&rel=5", 40, -24));
+    // the key filters decide what opens it: a 60 Hz bleed does not get through a 1 kHz high pass
+    CHECK(gainAt<pp::DrumGate>("th=-30&hpf=1000", 60, -20) < -39.0, "Drum Gate key high pass lets 60 Hz open it");
+    CHECK(gainAt<pp::DrumGate>("th=-30&lpf=500", 8000, -20) < -39.0, "Drum Gate key low pass lets 8 kHz open it");
+    // hysteresis: once open, a level between threshold - hysteresis and threshold keeps it open
+    {
+      pp::DrumGate g;
+      double v[96];
+      pp::parseSettings(pp::DrumGate::info(), "th=-30&hys=6&hld=1&rel=5", v);
+      g.prepare(48000);
+      g.setParams(v);
+      g.reset();
+      std::vector<double> a(48000), b(48000);
+      for (int i = 0; i < 48000; ++i) a[i] = b[i] = pp::dbToLin(i < 9600 ? -20.0 : -33.0) * std::sin(2 * pp::kPi * 1000.0 * i / 48000);
+      g.process(a.data(), b.data(), nullptr, nullptr, 48000, pp::HostInfo{});
+      CHECK(g.isOpen(), "Drum Gate hysteresis: closed at threshold - 3 dB");
+      pp::parseSettings(pp::DrumGate::info(), "th=-30&hys=2&hld=1&rel=5", v);
+      g.setParams(v);
+      for (int i = 0; i < 48000; ++i) a[i] = b[i] = pp::dbToLin(-33.0) * std::sin(2 * pp::kPi * 1000.0 * i / 48000);
+      g.process(a.data(), b.data(), nullptr, nullptr, 48000, pp::HostInfo{});
+      CHECK(!g.isOpen(), "Drum Gate hysteresis: open at threshold - 3 dB with 2 dB of hysteresis");
+    }
+    // every source preset names its own source, in order
+    for (int i = 0; i < pp::DrumGate::info().numPresets; ++i) {
+      double v[96];
+      pp::parseSettings(pp::DrumGate::info(), pp::DrumGate::info().presets[i].settings, v);
+      CHECK(static_cast<int>(v[pp::DrumGate::SRC]) == i, "Drum Gate preset %d is for source %d", i, static_cast<int>(v[pp::DrumGate::SRC]));
+    }
+    // Learn: the threshold lands between the kick bleed and the snare hits, hold and release follow the ring
+    bool wrote = false;
+    double th = 0;
+    const auto got = learnOn("", 256, 48000, &wrote, &th);
+    std::printf("      learn: floor %.1f dB, bleed %.1f dB, hits %.1f dB, ring %.0f ms -> th %.1f dB, hold %.0f ms, release %.0f ms\n", got.floorDb, got.bleedDb,
+                got.hitDb, got.ringMs, got.th, got.hold, got.rel);
+    CHECK(got.ok && wrote, "Drum Gate Learn did not finish (why %d)", got.why);
+    CHECK(got.th > got.bleedDb + 3 && got.th < got.hitDb - 3, "Drum Gate Learn threshold %.1f is not between bleed %.1f and hits %.1f", got.th, got.bleedDb, got.hitDb);
+    CHECK(th == got.th, "Drum Gate Learn handed over %.1f, measured %.1f", th, got.th);
+    CHECK(got.ringMs > 70 && got.ringMs < 180, "Drum Gate Learn ring time %.0f ms, expected about 115", got.ringMs);
+    CHECK(got.hold >= 10 && got.hold <= 80 && got.rel >= 50 && got.rel <= 200, "Drum Gate Learn hold %.0f / release %.0f ms", got.hold, got.rel);
+    // the source steers it: a snare threshold sits lower than a kick's on the same track
+    const auto asSnare = learnOn("src=1", 256), asKick = learnOn("src=0", 256);
+    CHECK(asSnare.ok && asKick.ok && asSnare.th < asKick.th, "Drum Gate snare threshold %.1f not below kick %.1f", asSnare.th, asKick.th);
+    // the result does not depend on the block size
+    const auto b1 = learnOn("", 1), b2 = learnOn("", 4096);
+    CHECK(b1.th == got.th && b2.th == got.th && b1.hold == got.hold && b2.rel == got.rel, "Drum Gate Learn depends on block size");
+    // with the learned settings, the snare passes and the bleed is held down
+    {
+      char s[128];
+      std::snprintf(s, sizeof s, "th=%.1f&hld=%.0f&rel=%.0f&rng=40", got.th, got.hold, got.rel);
+      auto shell = std::make_unique<pp::Shell<pp::DrumGate>>();
+      double v[96];
+      pp::parseSettings(pp::DrumGate::info(), s, v);
+      shell->setParams(v);
+      shell->prepare(48000);
+      const int n = 48000 * 2;
+      std::vector<float> l(n), r(n), dry;
+      drumTrack(l, r, 48000);
+      dry = l;
+      float* io[2] = {l.data(), r.data()};
+      shell->process(io, 2, nullptr, 0, n, pp::HostInfo{});
+      double hitIn = 0, hitOut = 0, bleedIn = 0, bleedOut = 0;
+      for (int i = 48000; i < n; ++i) {
+        const double t = std::fmod(i / 48000.0, 0.5);
+        if (t < 0.03) hitIn += dry[i] * dry[i], hitOut += l[i] * l[i];
+        if (t > 0.25 && t < 0.30) bleedIn += dry[i] * dry[i], bleedOut += l[i] * l[i];
+      }
+      CHECK(pp::linToDb(std::sqrt(hitOut / hitIn)) > -0.5, "Drum Gate learned settings dull the hits (%.2f dB)", pp::linToDb(std::sqrt(hitOut / hitIn)));
+      CHECK(pp::linToDb(std::sqrt(bleedOut / bleedIn)) < -30.0, "Drum Gate learned settings let the bleed through (%.2f dB)", pp::linToDb(std::sqrt(bleedOut / bleedIn)));
+    }
+    // nothing to learn from: steady noise gives no settings, and Learn still switches itself off
+    {
+      auto shell = std::make_unique<pp::Shell<pp::DrumGate>>();
+      double v[96];
+      pp::parseSettings(pp::DrumGate::info(), "lrn=1", v);
+      shell->setParams(v);
+      shell->prepare(48000);
+      pp::Rng rng;
+      std::vector<float> l(48000), r(48000);
+      for (int s = 0; s < 11; ++s) {
+        for (int i = 0; i < 48000; ++i) l[i] = r[i] = static_cast<float>(0.05 * rng.uni());
+        float* io[2] = {l.data(), r.data()};
+        shell->process(io, 2, nullptr, 0, 48000, pp::HostInfo{});
+      }
+      double w[96] = {};
+      bool mask[96] = {};
+      CHECK(shell->dsp().takeParamWrites(w, mask) && mask[pp::DrumGate::LRN] && !mask[pp::DrumGate::TH], "Drum Gate Learn on noise changed the threshold");
+      CHECK(!shell->dsp().learned().ok, "Drum Gate learned from steady noise");
+    }
   }
   if (failures) {
     std::printf("%d failure(s)\n", failures);
