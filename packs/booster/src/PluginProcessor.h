@@ -30,6 +30,9 @@ class BoosterProcessor final : public juce::AudioProcessor {
   const juce::String getProgramName(int index) override;
   void changeProgramName(int, const juce::String&) override {}
 
+  // The host's own bypass and the window's BYPASS key are the same parameter.
+  juce::AudioProcessorParameter* getBypassParameter() const override { return state.getParameter("bypass"); }
+
   void getStateInformation(juce::MemoryBlock& destData) override;
   void setStateInformation(const void* data, int sizeInBytes) override;
 
@@ -65,6 +68,7 @@ class BoosterProcessor final : public juce::AudioProcessor {
   std::atomic<float>* output_ = nullptr;
   std::atomic<float>* mix_ = nullptr;
   std::atomic<float>* ref_ = nullptr;
+  std::atomic<float>* bypass_ = nullptr;
 
   JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(BoosterProcessor)
 };
