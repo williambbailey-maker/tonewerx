@@ -59,10 +59,22 @@ if(TW_BUILD_PLUGINS)
   endif()
 endif()
 
-# tw_plugin(<target> <product name> <4-char code> <bundle suffix> <VST3 categories> <version> <sources...>)
+# tw_plugin(<target> <product name> <4-char code> <bundle suffix> <VST3 categories> <version> [MIDI_OUT] [STANDALONE] <sources...>)
 # One maker for everything, so all plugins group together in hosts. Product names are plain
 # words (an ampersand breaks JUCE's VST3 packaging step). Codes are permanent once released.
+# MIDI_OUT: the plugin sends MIDI to the host (and the shared virtual port). STANDALONE: also build
+# a Mac app that listens to the microphone.
 function(tw_plugin target product code bundle categories version)
+  cmake_parse_arguments(PARSE_ARGV 6 TW "MIDI_OUT;STANDALONE" "" "")
+  set(formats ${TW_FORMATS})
+  if(TW_STANDALONE)
+    list(APPEND formats Standalone)
+    list(REMOVE_DUPLICATES formats)
+  endif()
+  set(midi_out FALSE)
+  if(TW_MIDI_OUT)
+    set(midi_out TRUE)
+  endif()
   juce_add_plugin(${target}
     PRODUCT_NAME "${product}"
     COMPANY_NAME "${TW_MAKER}"
@@ -70,16 +82,18 @@ function(tw_plugin target product code bundle categories version)
     PLUGIN_MANUFACTURER_CODE ${TW_MAKER_CODE}
     PLUGIN_CODE ${code}
     VERSION ${version}
-    FORMATS ${TW_FORMATS}
+    FORMATS ${formats}
     IS_SYNTH FALSE
     NEEDS_MIDI_INPUT FALSE
-    NEEDS_MIDI_OUTPUT FALSE
+    NEEDS_MIDI_OUTPUT ${midi_out}
+    MICROPHONE_PERMISSION_ENABLED ${TW_STANDALONE}
+    MICROPHONE_PERMISSION_TEXT "Listens to your voice to turn it into MIDI."
     IS_MIDI_EFFECT FALSE
     EDITOR_WANTS_KEYBOARD_FOCUS FALSE
     COPY_PLUGIN_AFTER_BUILD FALSE
     VST3_CATEGORIES ${categories}
     AU_MAIN_TYPE kAudioUnitType_Effect)
-  target_sources(${target} PRIVATE ${ARGN})
+  target_sources(${target} PRIVATE ${TW_UNPARSED_ARGUMENTS})
   target_include_directories(${target} PRIVATE ${TW_CORE_DSP} ${TW_CORE_JUCE} ${CMAKE_CURRENT_SOURCE_DIR})
   target_compile_definitions(${target} PUBLIC
     JUCE_WEB_BROWSER=0
@@ -93,3 +107,4 @@ endfunction()
 
 add_subdirectory(packs/booster)
 add_subdirectory(packs/volume-1)
+add_subdirectory(packs/voice)

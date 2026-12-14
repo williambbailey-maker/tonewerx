@@ -25,6 +25,16 @@
         { "target": "Throw", "product": "Dual Delay", "code": "Thrw" },
         { "target": "DrumGate", "product": "Drum Gate", "code": "Dgat" }
       ]
+    },
+    {
+      "id": "voice",
+      "name": "Voice",
+      "version": "0.1.0",
+      "tests": "voice_dsp_tests",
+      "about": "Voice to MIDI: sing, hum or beatbox and it plays MIDI notes, drum pads and CC dials. Includes a standalone app that listens to the microphone.",
+      "plugins": [
+        { "target": "VoiceMidi", "product": "Voice to MIDI", "code": "Vmid", "app": true }
+      ]
     }
   ]
 }

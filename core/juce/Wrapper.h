@@ -5,7 +5,12 @@
 #include <juce_audio_utils/juce_audio_utils.h>
 
 #include "Faceplate.h"
+#include "MidiPort.h"
 #include "Shell.h"
+
+#if JucePlugin_Build_Standalone
+#include <juce_audio_plugin_client/Standalone/juce_StandaloneFilterWindow.h>
+#endif
 
 namespace ppj {
 
@@ -30,6 +35,18 @@ struct HasParamWrites : std::false_type {};
 template <class T>
 struct HasParamWrites<T, std::void_t<decltype(std::declval<T&>().takeParamWrites(std::declval<double*>(), std::declval<bool*>()))>> : std::true_type {};
 
+/** A DSP that makes MIDI offers int takeMidi(pp::MidiEvent*, int), int64_t frames() and allNotesOff(). */
+template <class T, class = void>
+struct HasMidiOut : std::false_type {};
+template <class T>
+struct HasMidiOut<T, std::void_t<decltype(std::declval<T&>().takeMidi(std::declval<pp::MidiEvent*>(), 0))>> : std::true_type {};
+
+/** A DSP with state outside its parameters (learned sounds) offers std::string saveExtra() and loadExtra(const char*). */
+template <class T, class = void>
+struct HasExtraState : std::false_type {};
+template <class T>
+struct HasExtraState<T, std::void_t<decltype(std::declval<T&>().saveExtra())>> : std::true_type {};
+
 template <class Dsp>
 class Processor : public juce::AudioProcessor, private juce::Timer {
  public:
@@ -42,9 +59,27 @@ class Processor : public juce::AudioProcessor, private juce::Timer {
     inTrim_ = state.getRawParameterValue("ppig");
     outTrim_ = state.getRawParameterValue("ppog");
     if constexpr (HasParamWrites<Dsp>::value) startTimerHz(20);
+    if constexpr (HasMidiOut<Dsp>::value) {
+      portOn_ = state.getRawParameterValue("prt");
+      port_->add(&feed_);
+#if JucePlugin_Build_Standalone
+      // The standalone app mutes its input by default to avoid feedback. This one listens to the
+      // microphone and never plays audio out, so it unmutes.
+      if (wrapperType == wrapperType_Standalone)
+        juce::MessageManager::callAsync([] {
+          if (auto* holder = juce::StandalonePluginHolder::getInstance()) holder->getMuteInputValue().setValue(false);
+        });
+#endif
+    }
   }
 
-  ~Processor() override { stopTimer(); }
+  ~Processor() override {
+    stopTimer();
+    if constexpr (HasMidiOut<Dsp>::value) {
+      releaseNotes();
+      port_->remove(&feed_);
+    }
+  }
 
   static const pp::PluginInfo& info() { return Dsp::info(); }
 
@@ -126,7 +161,7 @@ class Processor : public juce::AudioProcessor, private juce::Timer {
   // ---- juce::AudioProcessor
   const juce::String getName() const override { return info().name; }
   bool acceptsMidi() const override { return false; }
-  bool producesMidi() const override { return false; }
+  bool producesMidi() const override { return HasMidiOut<Dsp>::value; }
   double getTailLengthSeconds() const override { return 0.0; }
   bool hasEditor() const override { return true; }
   juce::AudioProcessorEditor* createEditor() override;
@@ -153,11 +188,21 @@ class Processor : public juce::AudioProcessor, private juce::Timer {
     sidechain_.setSize(2, juce::jmax(16, samplesPerBlock));
     setLatencySamples(shell_.latency());
   }
-  void releaseResources() override {}
+  void releaseResources() override {
+    if constexpr (HasMidiOut<Dsp>::value) releaseNotes();
+  }
 
-  void processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuffer&) override {
+  void processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi) override {
     juce::ScopedNoDenormals noDenormals;
     const int frames = buffer.getNumSamples();
+    [[maybe_unused]] int64_t midiStart = 0;
+    if constexpr (HasMidiOut<Dsp>::value) {
+      midi.clear();
+      const bool on = on_->load() > 0.5f;
+      if (wasOn_ && !on) shell_.dsp().allNotesOff();  // switching off never leaves a note hanging
+      wasOn_ = on;
+      midiStart = shell_.dsp().frames();
+    }
     if (frames == 0) return;
 
     double v[pp::Shell<Dsp>::kMaxParams];
@@ -198,6 +243,19 @@ class Processor : public juce::AudioProcessor, private juce::Timer {
       shell_.process(io, 1, scChannels ? sc : nullptr, scChannels, frames, host);
     }
 
+    if constexpr (HasMidiOut<Dsp>::value) {
+      const bool toPort = portOn_ == nullptr || portOn_->load() > 0.5f;
+      pp::MidiEvent ev[256];
+      int n;
+      while ((n = shell_.dsp().takeMidi(ev, 256)) > 0)
+        for (int i = 0; i < n; ++i) {
+          midi.addEvent(ev[i].b, 3, juce::jlimit(0, frames - 1, static_cast<int>(ev[i].frame - midiStart)));
+          if (toPort) feed_.push(ev[i].b);
+        }
+      // the standalone app only makes MIDI: playing the microphone back would feed back
+      if (wrapperType == wrapperType_Standalone) buffer.clear();
+    }
+
     // the loudest output sample since the window last looked, for faces that show level
     float peak = 0.0f;
     for (int c = 0; c < juce::jmin(outChannels, buffer.getNumChannels()); ++c) peak = juce::jmax(peak, buffer.getMagnitude(c, 0, frames));
@@ -220,12 +278,19 @@ class Processor : public juce::AudioProcessor, private juce::Timer {
   void changeProgramName(int, const juce::String&) override {}
 
   void getStateInformation(juce::MemoryBlock& dest) override {
-    if (auto xml = state.copyState().createXml()) copyXmlToBinary(*xml, dest);
+    auto tree = state.copyState();
+    if constexpr (HasExtraState<Dsp>::value) tree.setProperty("extra", juce::String(shell_.dsp().saveExtra()), nullptr);
+    if (auto xml = tree.createXml()) copyXmlToBinary(*xml, dest);
   }
   void setStateInformation(const void* data, int size) override {
     if (auto xml = getXmlFromBinary(data, size))
       if (xml->hasTagName(state.state.getType())) {
-        state.replaceState(juce::ValueTree::fromXml(*xml));
+        auto tree = juce::ValueTree::fromXml(*xml);
+        if constexpr (HasExtraState<Dsp>::value) {
+          shell_.dsp().loadExtra(tree.getProperty("extra").toString().toRawUTF8());
+          tree.removeProperty("extra", nullptr);
+        }
+        state.replaceState(tree);
         // performance buttons never come back held down from a saved session
         const auto& inf = info();
         for (int i = 0; i < inf.numParams; ++i)
@@ -253,7 +318,22 @@ class Processor : public juce::AudioProcessor, private juce::Timer {
     }
   }
 
+  /** Message thread, audio stopped: send note-offs for anything held, straight to the port. */
+  void releaseNotes() {
+    shell_.dsp().allNotesOff();
+    pp::MidiEvent ev[256];
+    int n;
+    while ((n = shell_.dsp().takeMidi(ev, 256)) > 0)
+      for (int i = 0; i < n; ++i) feed_.push(ev[i].b);
+    port_->flush(feed_);
+  }
+
   pp::Shell<Dsp> shell_;
+  // only plugins that make MIDI open the shared port
+  std::conditional_t<HasMidiOut<Dsp>::value, MidiFeed, char> feed_{};
+  std::conditional_t<HasMidiOut<Dsp>::value, juce::SharedResourcePointer<VirtualMidiPort>, char> port_{};
+  std::atomic<float>* portOn_ = nullptr;
+  bool wasOn_ = true;
   std::vector<std::atomic<float>*> raw_;
   std::atomic<float>* on_ = nullptr;
   std::atomic<float>* inTrim_ = nullptr;
