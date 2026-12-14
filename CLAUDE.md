@@ -35,7 +35,9 @@ core/
   dsp/Shell.h         on/off crossfade, hidden trims, click-free routing switches, mono handling
   juce/Wrapper.h      table-driven JUCE processor + generic window; a plugin is PP_DEFINE_PLUGIN(pp::Name),
                       or PP_DEFINE_PLUGIN_FACE(pp::Name, SomeFace) for a drawn hardware-style window.
-                      A DSP with takeParamWrites(values, mask) can set its own parameters (Drum Gate's Learn)
+                      A DSP with takeParamWrites(values, mask) can set its own parameters (Drum Gate's Learn);
+                      one with takeMidi(...) sends MIDI; one with saveExtra()/loadExtra() keeps state outside its parameters
+  juce/MidiPort.h     the virtual MIDI port "Tonewerx Voice", shared by every plugin instance that sends MIDI
   juce/Faceplate.h    the drawn windows: knob/meter/lamp/wood painters, top bar, "More" drawer, scaling
 packs/<pack-id>/
   CMakeLists.txt      DSP test executable, then one tw_plugin() line per plugin
@@ -66,6 +68,7 @@ unique across all packs. Add to this table when adding a plugin.
 | Volume 1 | Tube Tape | `ValveReel` | `Vlrl` | A6 |
 | Volume 1 | Dual Delay | `Throw` | `Thrw` | C2 |
 | Volume 1 | Drum Gate | `DrumGate` | `Dgat` | n/a (our own design) |
+| Voice (`voice`) | Voice to MIDI | `VoiceMidi` | `Vmid` | n/a (our own design; AU, VST3 and a standalone app) |
 
 Bundle IDs are `co.dunwell.tonewerx.<name>`. Installers are `Tonewerx-<Pack-Name>-<version>.pkg`,
 released under the tag `<pack-id>-v<version>`.
@@ -91,12 +94,22 @@ released under the tag `<pack-id>-v<version>`.
 Every built plugin has a drawn window modelled on a reference design William supplied and says
 he has licensed (Dribbble shots, see project memory): Booster = cream stompbox, Tilt EQ = teal/orange
 module, Color Limiter = sage plate in walnut, Tube Tape = green panel in teak, Dual Delay = cream
-rack, Drum Gate = silver-grey rack with a meter (LVL-0). Previews are in `docs/ui/`. A face draws everything in code at a fixed design size; the
+rack, Drum Gate = silver-grey rack with a meter (LVL-0), Voice to MIDI = charcoal panel in mahogany with a
+glass readout (Cactus). Previews are in `docs/ui/`. A face draws everything in code at a fixed design size; the
 window scales it. Controls bind by parameter key (`knob(...)`, `button(...)` in `Face`), and any
 parameter the face does not bind appears automatically in the "More" drawer. The top bar has a
 BYPASS key on every plugin (`FaceHost::bypassId`): Volume 1 drives its `on` parameter, Booster
 its own `bypass` parameter, which is also the host's bypass. Our own names only
 on the panels: no designer or brand marks.
+
+## Plugins that send MIDI
+
+Hosts mostly ignore MIDI from an audio effect (Logic, Pro Tools, Live on audio tracks), so a
+MIDI-making plugin (`tw_plugin(... MIDI_OUT ...)`) sends its MIDI two ways: into the host's MIDI
+buffer, and to a CoreMIDI virtual port (`core/juce/MidiPort.h`) that any program lists as a MIDI
+input. The audio thread only pushes to a lock-free queue; a thread sends it on. `STANDALONE` in
+`tw_plugin` plus `"app": true` in `packs.json` also builds a Mac app that listens to the
+microphone; CI signs it and installs it to `/Applications`. The app clears its audio output.
 
 ## Adding a pack
 
@@ -155,6 +168,8 @@ Not covered by any of this: loading in a real host and listening. Say so when re
   tempo, meters inside sliders.
 - Dual Delay: `abts` is stored but does not link the two time knobs; the tempo-multiplier
   steps are a guess. Tube Tape: filter resonance is a bell and does not self-oscillate.
+- Voice to MIDI: chords, more than four pads, per-dial range sliders. Its pad guesses and vowel
+  positions were tuned on synthesised sounds only.
 - The other 18 plugins in `docs/reference-spec.md`. Its section 1.3 gives a build order.
 
 ## What the owner does

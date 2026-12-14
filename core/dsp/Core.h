@@ -56,6 +56,12 @@ struct PluginInfo {
   double meterMax;
 };
 
+/** A MIDI message a DSP sends, at a sample position on the DSP's own running clock. */
+struct MidiEvent {
+  int64_t frame;
+  uint8_t b[3];
+};
+
 struct HostInfo {
   double bpm = 120.0;
   bool hasBpm = false;
